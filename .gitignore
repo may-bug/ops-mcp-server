@@ -1,0 +1,10 @@
+/mcp-server.exe
+/cmd.exe
+/.claude/
+/.idea/
+/.vscode/
+/data/
+/openspec/
+/*/config.prod.yaml
+/logs/
+/connection-info.json

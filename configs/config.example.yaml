@@ -1,0 +1,169 @@
+# =============================================================================
+# MCP Server Collector - Example Configuration
+# =============================================================================
+# Copy this file to config.yaml and modify as needed.
+# Start with: mcp-server --config config.yaml --log-level info --log-format json
+# =============================================================================
+
+# ---- Server Settings ----
+server:
+  port: 9090                    # HTTP listen port
+  host: "0.0.0.0"               # Bind address (0.0.0.0 = all interfaces)
+  auth:
+    enabled: true               # Enable Bearer token authentication
+    token: "${MCP_AUTH_TOKEN}"  # Token value or env variable reference
+
+# ---- MCP Server Identity ----
+mcp:
+  name: "server-collector"      # Reported in initialize response
+  version: "1.0.0"
+
+# ---- Docker Settings ----
+docker:
+  enabled: true                 # Enable Docker-related tools
+  socket: ""
+                                # Auto-detect: unix:///var/run/docker.sock (Linux)
+                                #              npipe:////./pipe/docker_engine (Windows)
+                                # Override: unix:///custom/path/docker.sock
+
+# ---- Server Info Settings ----
+server_info:
+  process_list_enabled: false   # Expose process list tool (privacy risk)
+  process_sanitize: true        # Redact command-line arguments in process list
+
+# ---- Logging Settings ----
+logging:
+  level: "info"                 # debug | info | warn | error
+  format: "json"                # json | text
+  output: "file:./logs/mcp-server.log"
+                                # stdout | stderr | file:<path>
+  console: false                # Also output to console (stdout)
+  max_size_mb: 10               # Max log file size in MB before rotation
+  daily_rotate: true            # Create a new log file each day
+
+# ---- Security Boundary ----
+boundary:
+
+  # Rate Limiting
+  rate_limit:
+    enabled: true               # Enable global rate limiter
+    global_rps: 100             # Max requests per second
+    streaming_max_concurrent: 3 # Max concurrent docker_logs_follow streams
+    exec_max_concurrent: 5      # Max concurrent command executions
+
+  # Timeout Policies
+  timeout:
+    query: "30s"               # Max duration for query tools (get_cpu, etc.)
+    streaming: "300s"          # Max duration for docker_logs_follow
+    docker_api: "10s"          # Max duration for Docker API calls
+    exec_default: "60s"        # Default command execution timeout
+    exec_max: "300s"           # Max allowed command execution timeout
+
+  # Result Size Limits
+  result_limit:
+    max_output_size_mb: 1      # Max response size per tool call
+    process_max_count: 200     # Max processes in get_process_list
+    container_max_count: 100   # Max containers in docker_list_containers
+    log_lines_max: 10000       # Max lines in docker_logs
+    exec_stdout_max_mb: 1      # Max stdout from command execution
+    exec_stderr_max_mb: 0.5    # Max stderr from command execution
+
+  # Container Scope (restrict which containers can be accessed)
+  container_scope:
+    enabled: false             # Set to true to enable allowlist
+    allowed:                   # Glob patterns for allowed containers
+      - "*"                    # Allow all (when scope disabled)
+    # Example:
+    # allowed:
+    #   - "nginx-*"
+    #   - "redis-prod"
+    #   - "app-v[0-9]+"
+
+  # Command Execution Policy
+  command_policy:
+    enabled: true              # Enable security policy for commands
+
+    # Blocklist: Commands and patterns that are NEVER allowed
+    blocklist:
+      patterns:                # Regex patterns (matched against full command)
+        - "rm\\s+-rf\\s+/"
+        - ">\\s*/dev/sd[a-z]"
+        - "curl.*\\|\\s*(ba)?sh"
+        - "wget.*-O.*\\|\\s*(ba)?sh"
+        - "base64.*-d.*\\|"
+        - "chmod\\s+[0-7]*7[0-7]*7"
+        - "mkfs\\."
+        - "dd\\s+if="
+        - "kill\\s+-9\\s+1"
+      commands:                # Blocked base commands
+        - "iptables"
+        - "ufw"
+        - "nc"
+        - "ncat"
+
+    # Allowlist: If non-empty, ONLY these commands are allowed
+    # When empty, all non-blocked commands go through risk classification
+    allowlist:
+      commands: []             # Leave empty for risk-based mode
+      # commands:              # Uncomment to enable allowlist-only mode:
+      #   - "systemctl"
+      #   - "docker"
+      #   - "kubectl"
+      #   - "df"
+      #   - "du"
+      #   - "free"
+      #   - "cat"
+      #   - "tail"
+      #   - "head"
+      #   - "grep"
+
+    # Commands classified at or below this level are auto-approved
+    # Levels: safe | restricted | sensitive | dangerous
+    auto_approve_up_to: "restricted"
+
+    # How to handle commands not matching any classification rule
+    unknown_command_policy: "restricted"
+
+    # Per-command argument constraints
+    arg_constraints:
+      systemctl:
+        sub_commands: ["status", "restart", "start", "stop", "reload", "enable", "disable"]
+      docker:
+        sub_commands: ["ps", "inspect", "logs", "stats", "images"]
+        blocked_sub: ["rm", "rmi", "prune", "system"]
+      kubectl:
+        sub_commands: ["get", "describe", "logs", "top"]
+        blocked_sub: ["delete", "apply", "create", "edit", "patch"]
+
+  # Approval Gate (requires user confirmation for risky commands)
+  approval:
+    enabled: false             # Enable approval flow for sensitive+ commands
+    token_ttl: "5m"           # Approval token validity duration
+
+# =============================================================================
+# Nacos Registration (optional)
+# =============================================================================
+nacos:
+  enabled: false                    # Auto-register with Nacos on startup
+  server_addr: "127.0.0.1:8848"     # Nacos server address
+  namespace: "public"               # Nacos namespace ID
+  group: "DEFAULT_GROUP"            # Nacos group name
+  username: "nacos"                 # Nacos username
+  password: "${NACOS_PASSWORD}"     # Nacos password (supports env var)
+  service_name: "server-collector"  # MCP server name (also used as Nacos service name)
+  service_ip: ""                    # Advertised IP (empty = auto-detect)
+  service_port: 0                   # Advertised port (0 = use server.port)
+  protocol: "streamable"                   # MCP protocol: sse | streamable | http
+  export_path: "/mcp"               # MCP endpoint path on this server
+  version: "1.0.0"                  # MCP server version
+  heartbeat_interval: 5             # Heartbeat interval in seconds
+
+# =============================================================================
+# Connection Info Output
+# =============================================================================
+connection_info:
+  console: true                     # Print connection info to stdout on startup
+  console_show_token: false         # NEVER show auth token in console output
+  file:
+    enabled: false                  # Write full connection info as JSON file
+    path: "./connection-info.json"  # Output file path

@@ -1,0 +1,5 @@
+dist/
+*.log
+logs/
+data/
+connection-info.json

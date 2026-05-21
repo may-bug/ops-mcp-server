@@ -1,0 +1,211 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "prod-v*"
+
+permissions:
+  contents: write
+  attestations: write
+
+env:
+  BINARY_NAME: server-collector
+
+jobs:
+  # ═══════════════════════════════════════════════════════════════
+  # Stage 1 — matrix build across all platforms
+  # ═══════════════════════════════════════════════════════════════
+  build:
+    name: Build (${{ matrix.goos }} / ${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: linux
+            goarch: riscv64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Inject version & build info
+        id: meta
+        run: |
+          VERSION="${{ github.ref_name }}"
+          # Strip "prod-" prefix for the embedded version string
+          VERSION="${VERSION#prod-}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          BUILD_TIME: ${{ steps.meta.outputs.build_time }}
+        run: |
+          mkdir -p dist
+          EXT=""
+          if [ "${{ matrix.goos }}" = "windows" ]; then EXT=".exe"; fi
+
+          CGO_ENABLED=0 \
+          GOOS=${{ matrix.goos }} \
+          GOARCH=${{ matrix.goarch }} \
+            go build -trimpath \
+              -ldflags="-s -w \
+                -X 'main.Version=${VERSION}' \
+                -X 'main.Commit=${COMMIT}' \
+                -X 'main.BuildTime=${BUILD_TIME}'" \
+              -o "dist/${BINARY_NAME}_${VERSION}_${{ matrix.goos }}_${{ matrix.goarch }}${EXT}" \
+              ./cmd/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BINARY_NAME }}_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+
+  # ═══════════════════════════════════════════════════════════════
+  # Stage 2 — source archives
+  # ═══════════════════════════════════════════════════════════════
+  source:
+    name: Source Archives
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare source prefix
+        id: meta
+        run: |
+          VERSION="${{ github.ref_name }}"
+          VERSION="${VERSION#prod-}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Create source archives
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          PREFIX: ${{ env.BINARY_NAME }}-${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+
+          # tar.gz — exclude build artifacts & git internals
+          git archive \
+            --prefix="${PREFIX}/" \
+            --format=tar.gz \
+            --output="dist/${BINARY_NAME}-${VERSION}-src.tar.gz" \
+            HEAD
+
+          # zip — same content
+          git archive \
+            --prefix="${PREFIX}/" \
+            --format=zip \
+            --output="dist/${BINARY_NAME}-${VERSION}-src.zip" \
+            HEAD
+
+      - name: Upload source archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-archives
+          path: dist/*
+          if-no-files-found: error
+
+  # ═══════════════════════════════════════════════════════════════
+  # Stage 3 — changelog & release
+  # ═══════════════════════════════════════════════════════════════
+  release:
+    name: Publish Release
+    runs-on: ubuntu-latest
+    needs: [build, source]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: ${{ env.BINARY_NAME }}_*
+          merge-multiple: true
+
+      - name: Download source archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: source-archives
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: |
+          sha256sum * | tee checksums.txt
+          echo ""
+          echo "── assets ──"
+          ls -lh
+
+      - name: Build changelog
+        id: changelog
+        run: |
+          # Collect commits since the previous prod tag, fallback to all commits
+          PREV_TAG=$(git tag --list 'prod-v*' --sort=-version:refname | grep -B1 "${{ github.ref_name }}" | head -1 || true)
+
+          {
+            echo "## 📦 Assets"
+            echo ""
+            echo "| File | SHA256 |"
+            echo "|------|--------|"
+            while IFS=' ' read -r hash name; do
+              echo "| \`${name}\` | \`${hash}\` |"
+            done < dist/checksums.txt
+            echo ""
+
+            if [ -n "${PREV_TAG}" ] && [ "${PREV_TAG}" != "${{ github.ref_name }}" ]; then
+              echo "## 📝 Changes since ${PREV_TAG}"
+              echo ""
+              git log --oneline --no-merges "${PREV_TAG}..HEAD" | while IFS=' ' read -r commit msg; do
+                echo "- ${msg} (\`${commit}\`)"
+              done
+            fi
+          } > /tmp/release-notes.md
+
+          echo "notes_file=/tmp/release-notes.md" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body_path: ${{ steps.changelog.outputs.notes_file }}
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: false

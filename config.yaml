@@ -1,0 +1,117 @@
+# MCP Server Collector Configuration
+# All configuration is provided via external YAML file.
+# Start with: mcp-server --config config.yaml
+
+server:
+  port: 9000
+  host: "0.0.0.0"
+  auth:
+    enabled: true
+    token: "auth-token"
+
+mcp:
+  name: "server-collector"
+  version: "1.0.0"
+
+docker:
+  enabled: true
+  socket: ""
+
+server_info:
+  process_list_enabled: false
+  process_sanitize: true
+
+logging:
+  level: "info"
+  format: "json"
+  output: "file:./logs/mcp-server.log"
+  console: true
+  max_size_mb: 10
+  daily_rotate: true
+
+boundary:
+  rate_limit:
+    enabled: true
+    global_rps: 100
+    streaming_max_concurrent: 3
+    exec_max_concurrent: 5
+
+  timeout:
+    query: "30s"
+    streaming: "300s"
+    docker_api: "10s"
+    exec_default: "60s"
+    exec_max: "300s"
+
+  result_limit:
+    max_output_size_mb: 1
+    process_max_count: 200
+    container_max_count: 100
+    log_lines_max: 10000
+    exec_stdout_max_mb: 1
+    exec_stderr_max_mb: 0.5
+
+  container_scope:
+    enabled: false
+    allowed: []
+
+  command_policy:
+    enabled: true
+    blocklist:
+      patterns:
+        - "rm\\s+-rf\\s+/"
+        - ">\\s*/dev/sd[a-z]"
+        - "curl.*\\|\\s*(ba)?sh"
+        - "wget.*-O.*\\|\\s*(ba)?sh"
+        - "base64.*-d.*\\|"
+        - "chmod\\s+[0-7]*7[0-7]*7"
+        - "mkfs\\."
+        - "dd\\s+if="
+        - "kill\\s+-9\\s+1"
+        - ":\\(\\)\\s*\\{\\s*:\\|:&\\s*\\}\\s*;:"
+      commands:
+        - "iptables"
+        - "ufw"
+        - "nc"
+        - "ncat"
+    allowlist:
+      commands: []
+    auto_approve_up_to: "restricted"
+    unknown_command_policy: "restricted"
+    arg_constraints:
+      systemctl:
+        sub_commands: ["status", "restart", "start", "stop", "reload", "enable", "disable"]
+      docker:
+        sub_commands: ["ps", "inspect", "logs", "stats", "images"]
+        blocked_sub: ["rm", "rmi", "prune", "system"]
+      kubectl:
+        sub_commands: ["get", "describe", "logs", "top"]
+        blocked_sub: ["delete", "apply", "create", "edit", "patch"]
+
+  approval:
+    enabled: false
+    token_ttl: "5m"
+
+# ---- Nacos Registration ----
+nacos:
+  enabled: false
+  server_addr: "localhost:8848"
+  namespace: "default"
+  group: "service"
+  username: "nacos"
+  password: "nacos"
+  service_name: "server-collector"
+  service_ip: ""
+  service_port: 9000
+  protocol: "streamable"
+  export_path: "/mcp"
+  version: "1.0.0"
+  heartbeat_interval: 5
+
+# ---- Connection Info Output ----
+connection_info:
+  console: true
+  console_show_token: false
+  file:
+    enabled: true
+    path: "connection-info.json"

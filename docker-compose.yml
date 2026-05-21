@@ -1,0 +1,6 @@
+services:
+  build:
+    build: .
+    volumes:
+      - ./dist:/dist
+    command: sh -c "cp /mcp-server /dist/"
